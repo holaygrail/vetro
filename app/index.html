@@ -145,7 +145,10 @@ var jobs = [
       report.apps = a.map(function (x) { return {id: x.id, name: x.name, packageId: x.packageId, show: x.show}; });
       return a.length; }); }],
   ['packages', function () { return cb(function (ok, ko) { tizen.package.getPackagesInfo(ok, ko); }).then(function (p) {
-      report.packages = p.map(function (x) { return {id: x.id, version: x.version, totalSize: x.totalSize, author: x.author}; });
+      // Temporary (odroid): no totalSize. Each read is a synchronous package-manager request that costs
+      // about 0.55 s on Tizen 9, so 458 packages froze this page for about 5 minutes. Drop when upstream
+      // moves the size measurement into the service (PR #69).
+      report.packages = p.map(function (x) { return {id: x.id, version: x.version, author: x.author}; });
       return p.length; }); }],
   ['productinfo', function () {
       ['getModel', 'getRealModel', 'getFirmware', 'getModelCode', 'getLocalSet', 'getSmartTVServerType'].forEach(function (m) {
