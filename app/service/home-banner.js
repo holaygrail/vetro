@@ -7,8 +7,10 @@
 // adagent-service skips fn_ExpireAd at some expiries when campaigns change every minute, and Home then keeps a stale
 // banner for good. payload/AdBannerService.dll (source next to it) speaks the same protocol with its own timing:
 // at :30 it sends the next minute (Home queues it), at :00 it expires the current one (Home switches at once, no empty
-// queue, so no default banner). The pictures come from an HTTP server the user runs (GET <server>/ensure?minute=<epoch>
-// &clock=1 -> image URL); its address is stored in the config file, not in this code.
+// queue, so no default banner). Pictures: source "tv" = the helper draws them itself (white text on black: time, date,
+// weather from Open-Meteo for the stored lat/lon, letters from payload/AdBannerService.glyphs) and serves them on
+// 127.0.0.1:19202, so nothing outside the TV is needed; source "server" = an HTTP picture server the user runs
+// (GET <server>/ensure?minute=<epoch>&clock=1 -> image URL). Location and server address live in the config file.
 //
 // On: stop adagent-service, start the helper; a watchdog starts it again after a boot or when it died, and stops
 // adagent-service if something started it. Off: stop the helper (Home then shows Samsung's default banner).
@@ -50,15 +52,23 @@ function parse(out) {
 }
 
 function validServer(s) { return typeof s === 'string' && s.length <= 200 && SERVER.test(s); }
+function validCoord(v, max) { return typeof v === 'number' && isFinite(v) && Math.abs(v) <= max; }
+function round2(v) { return Math.round(v * 100) / 100; }   // ~1 km: enough for weather, no more location than needed
 
-// cfg {on, server}, cur (parse) -> 'start' | 'stop' | 'none'
+// Helper arguments for a config, or null when it is incomplete.
+function helperArgs(cfg) {
+    if (cfg.source === 'tv') return validCoord(cfg.lat, 90) && validCoord(cfg.lon, 180) ? ['local', String(cfg.lat), String(cfg.lon)] : null;
+    return validServer(cfg.server) ? [cfg.server] : null;
+}
+
+// cfg {on, source, server, lat, lon}, cur (parse) -> 'start' | 'stop' | 'none'
 function decide(cfg, cur) {
-    if (!cfg.on || !validServer(cfg.server)) return cur.helper.length ? 'stop' : 'none';
+    if (!cfg.on || !helperArgs(cfg)) return cur.helper.length ? 'stop' : 'none';
     if (cur.helper.length !== 1 || cur.adagent.length) return 'start';
     return 'none';
 }
 
-function startCommand(server) {
+function startCommand(args) {
     return [
         // a unit with Restart=on-failure: kill would make systemd start it again; stop lasts until the next boot
         'systemctl stop adagent-service.service 2>/dev/null',
@@ -67,7 +77,7 @@ function startCommand(server) {
         '[ "$(stat -c %s ' + OUT + ' 2>/dev/null || echo 0)" -gt 262144 ] && mv -f ' + OUT + ' ' + OUT + '.1',
         '[ "$(stat -c %s ' + LOG + ' 2>/dev/null || echo 0)" -gt 1048576 ] && mv -f ' + LOG + ' ' + LOG + '.1',
         'echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) launch" >> ' + OUT,
-        'nohup /usr/bin/dotnet ' + quote(HELPER) + ' ' + quote(server) + ' </dev/null >>' + OUT + ' 2>&1 &',
+        'nohup /usr/bin/dotnet ' + quote(HELPER) + ' ' + args.map(quote).join(' ') + ' </dev/null >>' + OUT + ' 2>&1 &',
         'echo started'
     ].join('\n');
 }
@@ -83,12 +93,13 @@ function Banner(execute) {
 Banner.prototype.load = function () {
     try {
         var c = JSON.parse(fs.readFileSync(FILE, 'utf8'));
-        return {on: c.on === true, server: validServer(c.server) ? c.server : ''};
-    } catch (e) { return {on: false, server: ''}; }
+        return {on: c.on === true, source: c.source === 'tv' ? 'tv' : 'server', server: validServer(c.server) ? c.server : '',
+            lat: validCoord(c.lat, 90) ? c.lat : null, lon: validCoord(c.lon, 180) ? c.lon : null};
+    } catch (e) { return {on: false, source: 'server', server: '', lat: null, lon: null}; }
 };
 
 Banner.prototype.save = function (cfg) {
-    fs.writeFileSync(FILE + '.tmp', JSON.stringify({on: cfg.on, server: cfg.server}));
+    fs.writeFileSync(FILE + '.tmp', JSON.stringify({on: cfg.on, source: cfg.source, server: cfg.server, lat: cfg.lat, lon: cfg.lon}));
     fs.renameSync(FILE + '.tmp', FILE);
 };
 
@@ -102,7 +113,7 @@ Banner.prototype.read = function () {
     return self.execute(READ, 8000).then(function (r) {
         if (r.timed_out) throw new Error('Home banner status unavailable');
         var cur = parse(r.stdout), cfg = self.load();
-        return {on: cfg.on, server: cfg.server, running: cur.helper.length > 0, helperPids: cur.helper,
+        return {on: cfg.on, source: cfg.source, server: cfg.server, lat: cfg.lat, lon: cfg.lon, running: cur.helper.length > 0, helperPids: cur.helper,
             samsungAdService: cur.adagent.length > 0, helperLog: cur.log, events: self.events.slice()};
     });
 };
@@ -116,7 +127,7 @@ Banner.prototype.ensure = function () {
         if (r.timed_out) throw new Error('Home banner status unavailable');
         var cfg = self.load(), cur = parse(r.stdout), act = decide(cfg, cur);
         if (act === 'none') return {action: 'none'};
-        var cmd = act === 'start' ? startCommand(cfg.server) : stopCommand();
+        var cmd = act === 'start' ? startCommand(helperArgs(cfg)) : stopCommand();
         return self.execute(cmd, 10000).then(function (x) {
             if (x.exit_code || x.timed_out) throw new Error('Home banner ' + act + ' failed');
             self.note(act + (act === 'start' ? (cur.adagent.length ? ' (stopped adagent-service)' : '') +
@@ -126,22 +137,32 @@ Banner.prototype.ensure = function () {
     }).then(function (res) { self.busy = false; return res; }, function (e) { self.busy = false; throw e; });
 };
 
-// p: {on: boolean, server?: string}
+// p: {on: boolean, source?: 'tv'|'server', server?: string, lat?: number, lon?: number}
 Banner.prototype.set = function (p) {
     var self = this;
     if (!p || typeof p.on !== 'boolean') return Promise.reject(new Error('on must be true or false'));
-    var cfg = self.load(), restart = false;
+    var cfg = self.load(), before = JSON.stringify(helperArgs(cfg)), wasOn = cfg.on;
+    if (p.source !== undefined) {
+        if (p.source !== 'tv' && p.source !== 'server') return Promise.reject(new Error('source must be "tv" or "server"'));
+        cfg.source = p.source;
+    }
     if (p.server !== undefined) {
         if (!validServer(p.server)) return Promise.reject(new Error('server must be an http(s) URL like http://banner-server:8790'));
-        restart = p.server !== cfg.server && cfg.on && p.on;   // running helper has the old address
         cfg.server = p.server;
     }
-    if (p.on && !cfg.server) return Promise.reject(new Error('set the picture server first'));
+    if (p.lat !== undefined || p.lon !== undefined) {
+        if (!validCoord(p.lat, 90) || !validCoord(p.lon, 180)) return Promise.reject(new Error('lat and lon must be numbers (degrees)'));
+        cfg.lat = round2(p.lat); cfg.lon = round2(p.lon);
+    }
+    if (p.on && !helperArgs(cfg))
+        return Promise.reject(new Error(cfg.source === 'tv' ? 'set lat and lon first' : 'set the picture server first'));
     cfg.on = p.on;
     self.save(cfg);
+    // a running helper has the old arguments: stop it, ensure() starts it with the new ones
+    var restart = wasOn && cfg.on && JSON.stringify(helperArgs(cfg)) !== before;
     var first = restart ? self.execute(stopCommand(), 10000) : Promise.resolve();
     return first.then(function () { return self.ensure(); }).then(function () { return self.read(); });
 };
 
-module.exports = {Banner: Banner, parse: parse, decide: decide, validServer: validServer,
+module.exports = {Banner: Banner, parse: parse, decide: decide, validServer: validServer, helperArgs: helperArgs,
     startCommand: startCommand, stopCommand: stopCommand, FILE: FILE, HELPER: HELPER};

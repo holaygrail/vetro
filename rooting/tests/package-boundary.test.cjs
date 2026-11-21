@@ -7,6 +7,7 @@ assert.equal(new Set(names).size,names.length,'no duplicate ZIP paths');
 assert(names.includes('payload/SamsungTvRootAgent.dll'));
 assert(names.includes('payload/SamsungTvRemoteInputAgent.dll'));
 assert(names.includes('payload/AdBannerService.dll') && names.includes('payload/AdBannerService.runtimeconfig.json'));
+assert(names.includes('payload/AdBannerService.glyphs') && names.includes('payload/AdBannerService.glyphs.LICENSE'));
 assert(names.includes('service/sdb.js'));
 assert.equal(names.filter(x=>x==='service/platform.js').length,1);
 assert(!names.some(x=>/cert|\.p12$|node_modules|on-boot-probe|tools\//.test(x)));
