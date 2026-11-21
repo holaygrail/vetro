@@ -37,6 +37,7 @@ var quickSettings = require('./quick-settings.js');
 var leftovers = new (require('./leftovers.js').Leftovers)(agentExecute);
 var keepOff = new (require('./keep-off.js').Keeper)(agentExecute);
 var updateLock = new (require('./update-lock.js').Lock)(agentExecute);
+var homeBanner = new (require('./home-banner.js').Banner)(agentExecute);
 // Components whose disabled flag Vetro may change: verified ACR set plus Quick Settings groups.
 var TOGGLE_IDS = debloat.VERIFIED_GLOBAL_IDS.concat(quickSettings.ALLOWED_IDS);
 // The package builder writes a non-default port into build-info.js (VETRO_PORT=... node build.cjs);
@@ -642,6 +643,7 @@ http.createServer(function (req, res) {
         if (url === '/wins') return handleWins(req,res);
         // Shares the app-change guard with /wins: both write Auto update, so they never run at the same time.
         if (url === '/update-lock') return readJsonBody(req,res,function(p){if(debloatBusy)return serveJson(res,{error:'App change already in progress'},409);debloatBusy=true;updateLock.set(p.on).then(function(d){debloatBusy=false;serveJson(res,d)}).catch(function(e){debloatBusy=false;serveJson(res,{error:e.message},409)});});
+        if (url === '/home-banner') return readJsonBody(req,res,function(p){homeBanner.set(p).then(function(d){serveJson(res,d)}).catch(function(e){serveJson(res,{error:e.message},409)});});
         if (url === '/hbbtv') return readJsonBody(req,res,function(p){hbbtv.change(p.off,p.expected).then(function(d){privacy.cached=null;try{wins.remember('hbbtv',d.off);}catch(e){}serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},409);});});
         if (url === '/dock') return readJsonBody(req,res,function(p){var t=p.action==='enable'?dock.enable():p.action==='disable'?dock.disable():p.action==='refresh'?dock.refresh():p.action==='fixTizenTube'?dock.setFixTizenTube(p.on):Promise.reject(Error('Invalid dock action'));t.then(function(d){serveJson(res,d)}).catch(function(e){serveJson(res,{ok:false,error:e.message},409)});});
         if (url === '/home-order') return readJsonBody(req,res,function(p){var t=p.action==='restore'?homeOrder.restore():homeOrder.write(p.entries);t.then(function(d){serveJson(res,d)}).catch(function(e){serveJson(res,{error:e.message},409)});});
@@ -672,6 +674,7 @@ http.createServer(function (req, res) {
     if (url === '/telemetry') return serveJson(res, readTelemetry());
     if (url === '/keep-off') return serveJson(res, keepOff.status());
     if (url === '/update-lock') return updateLock.read().then(function(d){serveJson(res,d)}).catch(function(e){serveJson(res,{error:e.message},503)});
+    if (url === '/home-banner') return homeBanner.read().then(function(d){serveJson(res,d)}).catch(function(e){serveJson(res,{error:e.message},503)});
     if (url === '/leftovers') return handleLeftovers(req,res);
     if (url === '/status') return serveJson(res, Object.assign({}, platform.status(), {app: buildInfo}));
     if (url === '/screen') return screenSummary().then(function(d){serveJson(res,d)}).catch(function(e){serveJson(res,{error:e.message},503)});
@@ -770,3 +773,9 @@ var keepOffTimer=setInterval(function(){if(keepOffStarted||!platform.status().ag
 // before the SWU timer (OnActiveSec=120) and the background app updater can start anything, and is tried again every 30 s
 // until the TV confirms it (a busy TV right after boot can make one try fail).
 updateLock.bootRetry(function(){return platform.status().agent.connected;}).catch(function(){});
+
+// Home banner (home-banner.js): our replacement for Samsung's ad service is not a TV service, so after a boot (and if it
+// ever dies, or adagent-service comes back) the watchdog starts it again: first pass as soon as the agent is up, then
+// every minute. A pass is one read; it does nothing while the TV matches the setting (off by default).
+function homeBannerPass(){if(!platform.status().agent.connected)return;homeBanner.ensure().catch(function(){});}
+var homeBannerTimer=setInterval(function(){if(!platform.status().agent.connected)return;clearInterval(homeBannerTimer);homeBannerPass();var every=setInterval(homeBannerPass,60000);if(every.unref)every.unref();},5000);if(homeBannerTimer.unref)homeBannerTimer.unref();
