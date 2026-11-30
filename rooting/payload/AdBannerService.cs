@@ -2,9 +2,15 @@
 // Speaks the PISA IPC protocol Home uses (WebSocket on 127.0.0.1:19201, JSON bundles), recorded 2026-11-21:
 //   Home -> us: register/v2, bundle fn_RequestAd {ad_placementId, ad_lastSequenceId}, other bundles (events)
 //   us -> Home: register reply, {"stat":"success","uniqueKey":N}, bundle fn_LoadAd / fn_ExpireAd
-// Clock schedule (TV clock): at :30 send LoadAd(next minute) (Home queues it as [1]); at :00 send ExpireAd(current)
-// -> Home removes [0] and promotes [1] at once (no empty queue -> no default banner). Each campaign carries the next
-// minute's image as a 2nd ad so Home has it cached before the swap.
+// Clock schedule (TV clock): every campaign shows ONE picture. Home's banner layer rotates the ads of the campaign on
+// screen every 5 s (TopImmersiveBannerLayerView moveSlotTimer: it ignores the rotation interval and the "moving images"
+// setting) while the focus is on the Home tab, so a 2nd ad would be shown in turn with the first. Home downloads a
+// campaign's pictures only when it shows it, so the next minute is fetched through a short-lived bridge campaign:
+//   :30    LoadAd(bridge) = this minute + next minute (Home queues it as [1])
+//   :59.4  ExpireAd(current) -> Home shows the bridge (its 1st picture is the minute already on screen) and downloads the
+//          next minute's picture (~10 ms locally); LoadAd(next minute, one picture) is queued at once
+//   :00    ExpireAd(bridge) -> Home shows the next minute from its cache (no empty queue, no default banner)
+// A rotation tick can only fall into the bridge's ~0.6 s, and then shows the next minute that much early.
 // Pictures, two modes (Vetro: service/home-banner.js starts it; run as root):
 //   dotnet AdBannerService.dll local <lat> <lon>  draw them on the TV: white text on black (time, date, weather from
 //       Open-Meteo for lat/lon) with the letters in AdBannerService.glyphs (rooting/banner/make-glyphs.py), served as
@@ -47,6 +53,10 @@ namespace AdBannerService
         static long CurrentMinute = 0;
         static int QueuedSeq = -1;       // sent as next ([1])
         static long QueuedMinute = 0;
+        static bool CurrentBridge, QueuedBridge;   // a bridge campaign: its minute + the next one (see the header)
+        static long BridgeShownMs;                 // when the bridge went on screen
+        const long BridgeAtMs = 59400;             // ms into the minute when the bridge is shown
+        const long BridgeMinMs = 400;              // the bridge stays at least this long (the next picture downloads)
         static readonly Dictionary<int, string> Sent = new Dictionary<int, string>(); // seq -> LoadAd param json
         static StreamWriter LogW;
 
@@ -242,9 +252,9 @@ namespace AdBannerService
                     // fresh start (or we have nothing current): give the current minute (Home treats it as first)
                     long m = MinuteOf(Now());
                     int seq = NextSeq++;
-                    var p = Campaign(seq, m);
+                    var p = Campaign(seq, m, false);
                     if (p == null) return;
-                    Sent[seq] = p; CurrentSeq = seq; CurrentMinute = m; QueuedSeq = -1;
+                    Sent[seq] = p; CurrentSeq = seq; CurrentMinute = m; QueuedSeq = -1; CurrentBridge = false; QueuedBridge = false;
                     Push(c, "fn_LoadAd", p, seq, "current " + Hm(m));
                 }
                 else if (last < CurrentSeq && Sent.ContainsKey(CurrentSeq))
@@ -288,39 +298,57 @@ namespace AdBannerService
             {
                 try
                 {
-                    long now = Now(); long m = MinuteOf(now); int sec = (int)(now - m);
+                    long nowMs = DateTimeOffset.Now.ToUnixTimeMilliseconds();
+                    long m = MinuteOf(nowMs / 1000), msIn = nowMs - m * 1000;
                     lock (State)
                     {
-                        // :30 -> queue the next minute
-                        if (CurrentSeq >= 0 && QueuedSeq == -1 && sec >= 30 && CurrentMinute == m)
+                        // :30 -> queue the bridge (this minute + next)
+                        if (CurrentSeq >= 0 && !CurrentBridge && QueuedSeq == -1 && CurrentMinute == m && msIn >= 30000 && msIn < BridgeAtMs)
+                            Queue(m, true, "bridge " + Hm(m) + "+" + Hm(m + 60));
+                        // :59.4 (or late) -> show the bridge, so Home downloads the next minute; queue the next minute at once
+                        if (CurrentSeq >= 0 && !CurrentBridge && QueuedSeq >= 0 && QueuedBridge && (msIn >= BridgeAtMs || CurrentMinute < m))
                         {
-                            int seq = NextSeq++;
-                            var p = Campaign(seq, m + 60);
-                            if (p != null) { Sent[seq] = p; QueuedSeq = seq; QueuedMinute = m + 60; PushAll("fn_LoadAd", p, seq, "next " + Hm(m + 60)); }
+                            long bridgeMinute = QueuedMinute;
+                            Swap("bridge " + Hm(bridgeMinute));
+                            CurrentBridge = true; BridgeShownMs = nowMs;
+                            Queue(Math.Max(bridgeMinute + 60, m), false, "next " + Hm(Math.Max(bridgeMinute + 60, m)));
                         }
-                        // :00 -> expire current only if its successor is queued (else Home's queue would be empty
-                        // -> default banner); keep retrying the successor every loop until it is there.
-                        if (CurrentSeq >= 0 && CurrentMinute < m)
+                        // :00 -> show the queued minute once it is due (after the bridge, its picture is cached by now)
+                        if (CurrentSeq >= 0 && QueuedSeq >= 0 && !QueuedBridge && QueuedMinute <= m && CurrentMinute < QueuedMinute
+                            && (!CurrentBridge || nowMs - BridgeShownMs >= BridgeMinMs))
                         {
-                            if (QueuedSeq >= 0 && QueuedMinute == m)
-                            {
-                                PushAll("fn_ExpireAd", ExpireParam(CurrentSeq), CurrentSeq, "minute " + Hm(m));
-                                Sent.Remove(CurrentSeq);
-                                CurrentSeq = QueuedSeq; CurrentMinute = m; QueuedSeq = -1;
-                            }
-                            else if (QueuedSeq == -1)
-                            {
-                                int seq = NextSeq++;
-                                var p = Campaign(seq, m);
-                                if (p != null) { Sent[seq] = p; QueuedSeq = seq; QueuedMinute = m; PushAll("fn_LoadAd", p, seq, "late next " + Hm(m)); }
-                                else Log("no campaign for " + Hm(m) + " yet, keeping " + Hm(CurrentMinute));
-                            }
+                            long qm = QueuedMinute;
+                            Swap("minute " + Hm(qm));
+                            CurrentBridge = false;
                         }
+                        // late: the minute changed and nothing is queued -> queue it now (no picture cached: Home may show its
+                        // default banner until the download is done); the rule above shows it in the next round
+                        if (CurrentSeq >= 0 && CurrentMinute < m && QueuedSeq == -1 && !Queue(m, false, "late next " + Hm(m)))
+                            Log("no campaign for " + Hm(m) + " yet, keeping " + Hm(CurrentMinute));
                     }
                 }
                 catch (Exception e) { Log("scheduler: " + e.Message); }
-                Thread.Sleep(250);
+                Thread.Sleep(100);
             }
+        }
+
+        // Callers hold State. LoadAd a campaign as Home's [1].
+        static bool Queue(long minute, bool bridge, string note)
+        {
+            int seq = NextSeq++;
+            var p = Campaign(seq, minute, bridge);
+            if (p == null) return false;
+            Sent[seq] = p; QueuedSeq = seq; QueuedMinute = minute; QueuedBridge = bridge;
+            PushAll("fn_LoadAd", p, seq, note);
+            return true;
+        }
+
+        // Callers hold State. ExpireAd the current campaign: Home promotes the queued one at once.
+        static void Swap(string note)
+        {
+            PushAll("fn_ExpireAd", ExpireParam(CurrentSeq), CurrentSeq, note);
+            Sent.Remove(CurrentSeq);
+            CurrentSeq = QueuedSeq; CurrentMinute = QueuedMinute; QueuedSeq = -1; QueuedBridge = false;
         }
 
         static string ImageUrl(long minute)
@@ -330,13 +358,13 @@ namespace AdBannerService
             catch (Exception e) { Log("image for " + Hm(minute) + " failed: " + e.Message); return null; }
         }
 
-        // stored-format campaign (as Samsung's service sends it); 2 ads: this minute + next (pre-cache)
-        static string Campaign(int seq, long minute)
+        // stored-format campaign (as Samsung's service sends it): one ad for the minute; a bridge adds the next minute
+        static string Campaign(int seq, long minute, bool bridge)
         {
             var urls = new List<string>();
-            foreach (var mm in new[] { minute, minute + 60 }) { var u = ImageUrl(mm); if (u == null) return null; urls.Add(u); }
+            foreach (var mm in bridge ? new[] { minute, minute + 60 } : new[] { minute }) { var u = ImageUrl(mm); if (u == null) return null; urls.Add(u); }
             var ads = new List<object>();
-            for (int i = 0; i < 2; i++)
+            for (int i = 0; i < urls.Count; i++)
             {
                 long mm = minute + 60 * i;
                 string id = "vetro-" + mm + "-" + seq;
