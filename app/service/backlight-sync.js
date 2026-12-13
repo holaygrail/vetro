@@ -50,6 +50,14 @@ BacklightSync.prototype.refresh = function (force) {
     return this.store.readOne('backlight').then(function (v) { return v; }, function () { return null; })
         .then(function (v) { if (!self.busy) self.show(v, force); });
 };
+// PictureModeChanged carries the new mode ("(655360,)"): published at once, no read needed. Every hint still
+// re-reads brightness (stored per picture mode) and the mode itself as a check.
+var MODE_IN_SIGNAL = /\.PictureModeChanged \((\d+),?\)/;
+BacklightSync.prototype.line = function (line) {
+    var m = MODE_IN_SIGNAL.exec(line);
+    if (m && this.publishMode) this.showMode(+m[1], false);
+    if (HINT.test(line)) this.hint();
+};
 BacklightSync.prototype.hint = function () {
     var self = this;
     this.hints++;
@@ -101,7 +109,7 @@ BacklightSync.prototype._launch = function () {
         socket.on('data', function (chunk) {
             buffer += chunk.toString('utf8');
             if (buffer.length > 65536) buffer = buffer.slice(-4096);
-            var i; while ((i = buffer.indexOf('\n')) >= 0) { var line = buffer.slice(0, i); buffer = buffer.slice(i + 1); if (HINT.test(line)) self.hint(); }
+            var i; while ((i = buffer.indexOf('\n')) >= 0) { var line = buffer.slice(0, i); buffer = buffer.slice(i + 1); self.line(line); }
         });
         socket.on('error', function () {});
         socket.on('close', function () {
@@ -155,4 +163,4 @@ BacklightSync.prototype.status = function () {
     return {running: this.running, helperConnected: !!this.socket, hints: this.hints, value: this.last === undefined ? null : this.last, pictureMode: this.lastMode === undefined ? null : this.lastMode, writing: this.busy};
 };
 
-module.exports = {BacklightSync: BacklightSync, HINT: HINT};
+module.exports = {BacklightSync: BacklightSync, HINT: HINT, MODE_IN_SIGNAL: MODE_IN_SIGNAL};

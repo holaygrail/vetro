@@ -728,14 +728,25 @@ var backlightTimer=setInterval(function(){
 bridge.setTopics(remapStore.rules.filter(function(r){return r.enabled&&r.trigger.type==='mqtt'}).map(function(r){return r.trigger.value}));
 bridge.start();
 
-// Foreground app for MQTT: read-only, one small status query every 5 seconds,
-// only while a broker connection is up. Names come from the stored probe.
-var presenceTimer=setInterval(function(){
- if(!bridge.connected)return;
+// Foreground app for MQTT: event-driven (foreground-watch.js: the window manager's ProcStatus signal, ~0.1 s after a
+// switch) while a broker connection is up. Each hint reads the app list at once and again shortly after (the app
+// manager can lag the window manager); a slow read every 30 s covers a lost helper or signal (every 5 s without the
+// helper, as before). Read-only; names come from the stored probe.
+var lastPresenceRead=0,presenceHintTimers=[];
+function readPresence(){
+ lastPresenceRead=Date.now();
  presence.read().then(function(d){
   var fg=d.foreground;if(fg){var row=apps.normalize(state.apps,state.packages).filter(function(a){return a.appId===fg.appId})[0];fg=Object.assign({name:row&&row.name||fg.appId},fg);}
   bridge.publishPresence(fg);
  }).catch(function(){});
+}
+var fgWatch=new (require('./foreground-watch.js').ForegroundWatch)({execute:agentExecute,event:function(t,m){bridge.event(t,m);},
+ onHint:function(){presenceHintTimers.forEach(clearTimeout);presenceHintTimers=[setTimeout(readPresence,120),setTimeout(readPresence,900)];}});
+var presenceTimer=setInterval(function(){
+ if(!bridge.connected){if(fgWatch.running)fgWatch.stop();return;}
+ if(!fgWatch.running)fgWatch.start();
+ if(fgWatch.status().helperConnected&&Date.now()-lastPresenceRead<30000)return;
+ readPresence();
 },5000);if(presenceTimer.unref)presenceTimer.unref();
 
 // Native audio/source reads require no foreground UI and never alter the TV.

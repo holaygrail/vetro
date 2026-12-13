@@ -50,10 +50,17 @@ function fake(){
   tv.mode=null;s.hint();await wait(30);assert.deepEqual(modes,[655360,65538,null],'unreadable mode is published as null');
   assert.equal(s.status().pictureMode,null);
   const plain=fake(),pids=[];plain.store.readOne=async id=>{pids.push(id);return 1;};const p=new BacklightSync({store:plain.store,execute:async()=>({exit_code:0}),publish:()=>{}});await p.refresh(true);assert.deepEqual(pids,['backlight'],'no picture mode read without publishMode');}
+ // 3c. PictureModeChanged carries the mode: published straight from the signal line, before any read.
+ {const tv=fake(),modes=[];let reads=0;tv.store.readOne=async id=>{reads++;await wait(30);return id==='pictureMode'?65538:tv.value;};
+  const s=new BacklightSync({store:tv.store,execute:async()=>({exit_code:0}),publish:()=>{},publishMode:v=>modes.push(v),debounceMs:10});
+  s.line('/org/tizen/tv/avoc: org.tizen.tv.avoc.AvOutputControl.PictureModeChanged (65538,)');
+  assert.deepEqual(modes,[65538],'mode from the signal, no read yet');assert.equal(reads,0);
+  await wait(80);assert.deepEqual(modes,[65538],'confirming read of the same mode is not republished');assert.ok(reads>=1,'brightness/mode re-read after the signal');
+  s.line('/org/tizen/tv/avoc: org.tizen.tv.avoc.AvOutputControl.BacklightChanged ()');assert.deepEqual(modes,[65538]);}
  // 4. Service wiring: the command topic reaches the sync, the 10-second state timer no longer polls brightness.
  {const platform=require('../service/platform.js');const cmds=[];platform.execute=c=>{cmds.push(c);return Promise.resolve({exit_code:0,stdout:'ii 9 0\n'});};
   const {context}=require('./service-harness.cjs')(path.resolve(__dirname,'..'),{setInterval:()=>1});
   const got=[];context.backlight.request=p=>got.push(p);context.bridge.backlightCommandTopic='vetro/tv/backlight/set';
   context.bridge.onMessage({topic:'vetro/tv/backlight/set',payload:Buffer.from('22')});assert.deepEqual(got,['22']);}
- console.log('PASS panel brightness sync: echo, newest-wins writes, correction, debounced signal hints, deferred reads, helper relaunch and stop, picture mode');
+ console.log('PASS panel brightness sync: echo, newest-wins writes, correction, debounced signal hints, deferred reads, helper relaunch and stop, picture mode (incl. from the signal)');
 })().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>setTimeout(()=>process.exit(),50));
