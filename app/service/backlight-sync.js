@@ -20,6 +20,7 @@ function BacklightSync(o) {
     this.execute = o.execute;             // agent command runner
     this.publish = o.publish;             // publish(value|null)
     this.publishMode = o.publishMode || null; // publishMode(code|null): picture mode, read on the same signals and poll
+    this.keepAcrossHdr = o.keepAcrossHdr !== false; // same brightness for a mode and its HDR version (see _keep)
     this.event = o.event || function () {};
     this.debounceMs = o.debounceMs == null ? 200 : o.debounceMs;
     this.pollMs = o.pollMs || 60000;
@@ -53,10 +54,39 @@ BacklightSync.prototype.refresh = function (force) {
 // PictureModeChanged carries the new mode ("(655360,)"): published at once, no read needed. Every hint still
 // re-reads brightness (stored per picture mode) and the mode itself as a check.
 var MODE_IN_SIGNAL = /\.PictureModeChanged \((\d+),?\)/;
+// Mode and its HDR version ("Filmmaker" / "Filmmaker HDR"): same name without " HDR".
+function twinBase(code) { var l = require('./tv-settings.js').pictureModeLabel(code); return l ? l.replace(/ HDR$/, '') : null; }
 BacklightSync.prototype.line = function (line) {
     var m = MODE_IN_SIGNAL.exec(line);
-    if (m && this.publishMode) this.showMode(+m[1], false);
+    if (m) {
+        var code = +m[1], prev = this.lastMode, b = twinBase(prev);
+        if (this.keepAcrossHdr && prev != null && prev !== code && b && b === twinBase(code) && Number.isInteger(this.last)) this._keep(this.last);
+        if (this.publishMode) this.showMode(code, false); else this.lastMode = code;
+    }
     if (HINT.test(line)) this.hint();
+};
+
+// The TV stores brightness separately for a picture mode and its HDR version and loads the other one when HDR
+// content starts or stops. Keep the brightness the user had: set it again at once (the signal arrives when the TV
+// has already switched), check at +0.3 s and +1 s and set it again if the TV overwrote it. Reads are held back
+// meanwhile, so the other version's stored value is never published. A user write that arrives meanwhile follows.
+BacklightSync.prototype._keep = function (value) {
+    var self = this;
+    if (this.busy || !(value >= 0 && value <= 50)) return Promise.resolve();
+    this.busy = true; this.wanted = value;
+    var set = '$B SetBacklight ii ' + value + ' 1 >/dev/null', ok = '[ "$($B GetBacklight i 0)" = "ii ' + value + ' 0" ]';
+    var cmd = 'B="busctl --system call org.tizen.tv.avoc /org/tizen/tv/avoc org.tizen.tv.avoc.AvOutputControl"; ' +
+        set + '; sleep 0.3; ' + ok + ' || ' + set + '; sleep 0.7; ' + ok + ' || ' + set + '; $B GetBacklight i 0';
+    return this.execute(cmd, 5000).then(function (r) {
+        var m = /ii (\d+) 0/.exec(String(r && r.stdout || ''));
+        self.event('trigger', 'Panel brightness kept at ' + value + ' (HDR on/off)');
+        return m ? +m[1] : null;
+    }, function () { return null; }).then(function (actual) {
+        self.busy = false;
+        if (self.next !== null) { self.busy = true; return self._write(); }
+        if (actual !== null) self.show(actual, false);
+        if (self.readAfterWrite) { self.readAfterWrite = false; return self.refresh(false); }
+    });
 };
 BacklightSync.prototype.hint = function () {
     var self = this;

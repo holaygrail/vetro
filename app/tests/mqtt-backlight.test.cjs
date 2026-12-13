@@ -57,10 +57,24 @@ function fake(){
   assert.deepEqual(modes,[65538],'mode from the signal, no read yet');assert.equal(reads,0);
   await wait(80);assert.deepEqual(modes,[65538],'confirming read of the same mode is not republished');assert.ok(reads>=1,'brightness/mode re-read after the signal');
   s.line('/org/tizen/tv/avoc: org.tizen.tv.avoc.AvOutputControl.BacklightChanged ()');assert.deepEqual(modes,[65538]);}
+ // 3d. HDR on/off within the same mode keeps the brightness (TV-side, before anything is published).
+ {const tv=fake(),pub=[],cmds=[];tv.mode=655360;tv.store.readOne=async id=>id==='pictureMode'?tv.mode:tv.value;
+  const s=new BacklightSync({store:tv.store,publish:v=>pub.push(v),publishMode:()=>{},debounceMs:10,
+   execute:async c=>{cmds.push(c);const m=/SetBacklight ii (\d+) 1/.exec(c);if(m)tv.value=+m[1];return {exit_code:0,stdout:'ii '+tv.value+' 0\n'};}});
+  s.lastMode=655360;s.last=27;tv.value=0;tv.mode=655361; // TV switched to HDR and loaded its stored 0
+  s.line('/org/tizen/tv/avoc: org.tizen.tv.avoc.AvOutputControl.PictureModeChanged (655361,)');
+  assert.equal(cmds.length,1,'one keep command');assert.match(cmds[0],/SetBacklight ii 27 1/);assert.match(cmds[0],/sleep 0\.3.*GetBacklight i 0.*SetBacklight ii 27 1.*sleep 0\.7/);
+  assert.equal(s.status().writing,true,'reads held back while keeping');s.hint();await wait(40);
+  assert.ok(!pub.includes(0),'the HDR version\'s stored value is never published');assert.equal(s.last,27);
+  cmds.length=0;tv.mode=655360;s.line('/org/tizen/tv/avoc: org.tizen.tv.avoc.AvOutputControl.PictureModeChanged (655360,)');await wait(30);assert.equal(cmds.length,1,'back to SDR keeps too');
+  cmds.length=0;tv.mode=65552;s.line('/org/tizen/tv/avoc: org.tizen.tv.avoc.AvOutputControl.PictureModeChanged (65552,)');await wait(30);assert.equal(cmds.length,0,'a real mode switch is left to the TV/HA');
+  cmds.length=0;tv.mode=327705;s.line('/org/tizen/tv/avoc: org.tizen.tv.avoc.AvOutputControl.PictureModeChanged (327705,)');await wait(30);assert.equal(cmds.length,0,'Home screen mode is not a twin');
+  const off=new BacklightSync({store:tv.store,publish:()=>{},publishMode:()=>{},keepAcrossHdr:false,execute:async c=>{cmds.push(c);return {exit_code:0}}});off.lastMode=655360;off.last=27;
+  off.line('x.PictureModeChanged (655361,)');await wait(20);assert.equal(cmds.length,0,'can be switched off');}
  // 4. Service wiring: the command topic reaches the sync, the 10-second state timer no longer polls brightness.
  {const platform=require('../service/platform.js');const cmds=[];platform.execute=c=>{cmds.push(c);return Promise.resolve({exit_code:0,stdout:'ii 9 0\n'});};
   const {context}=require('./service-harness.cjs')(path.resolve(__dirname,'..'),{setInterval:()=>1});
   const got=[];context.backlight.request=p=>got.push(p);context.bridge.backlightCommandTopic='vetro/tv/backlight/set';
   context.bridge.onMessage({topic:'vetro/tv/backlight/set',payload:Buffer.from('22')});assert.deepEqual(got,['22']);}
- console.log('PASS panel brightness sync: echo, newest-wins writes, correction, debounced signal hints, deferred reads, helper relaunch and stop, picture mode (incl. from the signal)');
+ console.log('PASS panel brightness sync: echo, newest-wins writes, correction, debounced signal hints, deferred reads, helper relaunch and stop, picture mode (incl. from the signal), brightness kept across HDR on/off');
 })().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>setTimeout(()=>process.exit(),50));
