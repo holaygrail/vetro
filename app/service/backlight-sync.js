@@ -21,6 +21,8 @@ function BacklightSync(o) {
     this.publish = o.publish;             // publish(value|null)
     this.publishMode = o.publishMode || null; // publishMode(code|null): picture mode, read on the same signals and poll
     this.keepAcrossHdr = o.keepAcrossHdr !== false; // same brightness for a mode and its HDR version (see _keep)
+    this.presets = validatePresets(o.presets || {});  // brightness/peak per picture mode on a real switch (see _preset)
+    this.lastRealBase = undefined; this.pendingPreset = null;
     this.event = o.event || function () {};
     this.debounceMs = o.debounceMs == null ? 200 : o.debounceMs;
     this.pollMs = o.pollMs || 60000;
@@ -39,6 +41,7 @@ BacklightSync.prototype.show = function (value, force) {
     try { this.publish(value); } catch (e) { /* MQTT down; the next connect republishes */ }
 };
 BacklightSync.prototype.showMode = function (code, force) {
+    if (this.lastRealBase === undefined && realBase(code)) this.lastRealBase = realBase(code); // reference from a read
     if (!force && code === this.lastMode) return;
     this.lastMode = code;
     try { this.publishMode(code); } catch (e) { /* MQTT down; the next connect republishes */ }
@@ -56,11 +59,19 @@ BacklightSync.prototype.refresh = function (force) {
 var MODE_IN_SIGNAL = /\.PictureModeChanged \((\d+),?\)/;
 // Mode and its HDR version ("Filmmaker" / "Filmmaker HDR"): same name without " HDR".
 function twinBase(code) { var l = require('./tv-settings.js').pictureModeLabel(code); return l ? l.replace(/ HDR$/, '') : null; }
+function realBase(code) { var b = twinBase(code); return b && !/^Mode \d+$/.test(b) ? b : null; } // not Home's temporary mode
+// A real switch = a different mode than the last real one (Home's temporary mode and HDR on/off are not switches):
+// apply that mode's preset. HDR on/off within the same mode: keep the brightness. The first mode seen after start
+// only sets the reference.
 BacklightSync.prototype.line = function (line) {
     var m = MODE_IN_SIGNAL.exec(line);
     if (m) {
-        var code = +m[1], prev = this.lastMode, b = twinBase(prev);
-        if (this.keepAcrossHdr && prev != null && prev !== code && b && b === twinBase(code) && Number.isInteger(this.last)) this._keep(this.last);
+        var code = +m[1], prev = this.lastMode, nb = realBase(code);
+        if (nb) {
+            if (this.lastRealBase !== undefined && nb !== this.lastRealBase) this._preset(nb);
+            else if (this.keepAcrossHdr && prev != null && prev !== code && twinBase(prev) === nb && Number.isInteger(this.last)) this._keep(this.last);
+            this.lastRealBase = nb;
+        }
         if (this.publishMode) this.showMode(code, false); else this.lastMode = code;
     }
     if (HINT.test(line)) this.hint();
@@ -70,24 +81,45 @@ BacklightSync.prototype.line = function (line) {
 // content starts or stops. Keep the brightness the user had: set it again at once (the signal arrives when the TV
 // has already switched), check at +0.3 s and +1 s and set it again if the TV overwrote it. Reads are held back
 // meanwhile, so the other version's stored value is never published. A user write that arrives meanwhile follows.
-BacklightSync.prototype._keep = function (value) {
+var AVOC = 'B="busctl --system call org.tizen.tv.avoc /org/tizen/tv/avoc org.tizen.tv.avoc.AvOutputControl"; ';
+// Sets brightness (and peak brightness) on the TV, re-checks at +0.3 s and +1 s and sets again if the TV overwrote
+// it; reads are held back meanwhile. A user write or a preset that arrives meanwhile runs afterwards.
+BacklightSync.prototype._apply = function (backlight, peak, what) {
     var self = this;
-    if (this.busy || !(value >= 0 && value <= 50)) return Promise.resolve();
-    this.busy = true; this.wanted = value;
-    var set = '$B SetBacklight ii ' + value + ' 1 >/dev/null', ok = '[ "$($B GetBacklight i 0)" = "ii ' + value + ' 0" ]';
-    var cmd = 'B="busctl --system call org.tizen.tv.avoc /org/tizen/tv/avoc org.tizen.tv.avoc.AvOutputControl"; ' +
-        set + '; sleep 0.3; ' + ok + ' || ' + set + '; sleep 0.7; ' + ok + ' || ' + set + '; $B GetBacklight i 0';
+    this.busy = true; this.wanted = backlight;
+    var set = '$B SetBacklight ii ' + backlight + ' 1 >/dev/null', ok = '[ "$($B GetBacklight i 0)" = "ii ' + backlight + ' 0" ]';
+    if (peak !== undefined) {
+        set += '; $B SetPeakBrightness ii ' + peak + ' 1 >/dev/null';
+        ok += ' && [ "$($B GetPeakBrightness i 0)" = "ii ' + peak + ' 0" ]';
+    }
+    var cmd = AVOC + 'S(){ ' + set + '; }; OK(){ ' + ok + '; }; S; sleep 0.3; OK || S; sleep 0.7; OK || S; $B GetBacklight i 0';
     return this.execute(cmd, 5000).then(function (r) {
         var m = /ii (\d+) 0/.exec(String(r && r.stdout || ''));
-        self.event('trigger', 'Panel brightness kept at ' + value + ' (HDR on/off)');
+        self.event('trigger', 'Panel brightness ' + backlight + (peak !== undefined ? ', peak ' + peak : '') + ' (' + what + ')');
         return m ? +m[1] : null;
     }, function () { return null; }).then(function (actual) {
         self.busy = false;
+        if (self.pendingPreset) { var b = self.pendingPreset; self.pendingPreset = null; return self._preset(b); }
         if (self.next !== null) { self.busy = true; return self._write(); }
         if (actual !== null) self.show(actual, false);
         if (self.readAfterWrite) { self.readAfterWrite = false; return self.refresh(false); }
     });
 };
+// The TV stores brightness separately for a picture mode and its HDR version and loads the other one when HDR
+// content starts or stops: set the brightness the user had again, so the other version's value is never seen.
+BacklightSync.prototype._keep = function (value) {
+    if (this.busy || !(value >= 0 && value <= 50)) return Promise.resolve();
+    return this._apply(value, undefined, 'kept, HDR on/off');
+};
+// Real switch to a mode with a preset: its brightness and peak brightness, applied at once on the TV.
+BacklightSync.prototype._preset = function (base) {
+    var p = this.presets.enabled && this.presets.modes[base];
+    if (!p) return Promise.resolve();
+    if (this.busy) { this.pendingPreset = base; return Promise.resolve(); }
+    this.next = null; this.readAfterWrite = false; // an older user value must not overwrite the preset
+    return this._apply(p.backlight, p.peak, 'preset ' + base);
+};
+
 BacklightSync.prototype.hint = function () {
     var self = this;
     this.hints++;
@@ -193,4 +225,20 @@ BacklightSync.prototype.status = function () {
     return {running: this.running, helperConnected: !!this.socket, hints: this.hints, value: this.last === undefined ? null : this.last, pictureMode: this.lastMode === undefined ? null : this.lastMode, writing: this.busy};
 };
 
-module.exports = {BacklightSync: BacklightSync, HINT: HINT, MODE_IN_SIGNAL: MODE_IN_SIGNAL};
+// {enabled, modes: {<mode name>: {backlight 0-50, peak 0-2 (optional)}}}; mode names as published ("Eco", "Movie",
+// "Filmmaker", ...; HDR versions share the entry). Throws on anything else.
+var MODE_NAMES = (function () { var t = require('./tv-settings.js').PICTURE_MODES, n = {}; Object.keys(t).forEach(function (k) { n[t[k].replace(/ HDR$/, '')] = true; }); return n; })();
+function validatePresets(p) {
+    if (!p || typeof p !== 'object') throw Error('presets must be an object');
+    var out = {enabled: p.enabled === true, modes: {}}, modes = p.modes || {};
+    if (typeof modes !== 'object' || Array.isArray(modes)) throw Error('modes must be an object');
+    Object.keys(modes).forEach(function (name) {
+        var v = modes[name];
+        if (!MODE_NAMES[name]) throw Error('unknown picture mode ' + name);
+        if (!v || !Number.isInteger(v.backlight) || v.backlight < 0 || v.backlight > 50) throw Error(name + ': backlight must be 0-50');
+        if (v.peak !== undefined && (!Number.isInteger(v.peak) || v.peak < 0 || v.peak > 2)) throw Error(name + ': peak must be 0-2');
+        out.modes[name] = v.peak === undefined ? {backlight: v.backlight} : {backlight: v.backlight, peak: v.peak};
+    });
+    return out;
+}
+module.exports = {BacklightSync: BacklightSync, HINT: HINT, MODE_IN_SIGNAL: MODE_IN_SIGNAL, validatePresets: validatePresets};

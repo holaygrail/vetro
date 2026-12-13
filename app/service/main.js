@@ -643,6 +643,7 @@ http.createServer(function (req, res) {
         if (url === '/wins') return handleWins(req,res);
         // Shares the app-change guard with /wins: both write Auto update, so they never run at the same time.
         if (url === '/update-lock') return readJsonBody(req,res,function(p){if(debloatBusy)return serveJson(res,{error:'App change already in progress'},409);debloatBusy=true;updateLock.set(p.on).then(function(d){debloatBusy=false;serveJson(res,d)}).catch(function(e){debloatBusy=false;serveJson(res,{error:e.message},409)});});
+        if (url === '/picture-presets') return readJsonBody(req,res,function(p){try{var v=require('./backlight-sync.js').validatePresets(p);fs.writeFileSync(PRESET_FILE+'.tmp',JSON.stringify(v));fs.renameSync(PRESET_FILE+'.tmp',PRESET_FILE);backlight.presets=v;serveJson(res,v);}catch(e){serveJson(res,{error:e.message},400);}});
         if (url === '/home-banner') return readJsonBody(req,res,function(p){homeBanner.set(p).then(function(d){serveJson(res,d)}).catch(function(e){serveJson(res,{error:e.message},409)});});
         if (url === '/hbbtv') return readJsonBody(req,res,function(p){hbbtv.change(p.off,p.expected).then(function(d){privacy.cached=null;try{wins.remember('hbbtv',d.off);}catch(e){}serveJson(res,d);}).catch(function(e){serveJson(res,{error:e.message},409);});});
         if (url === '/dock') return readJsonBody(req,res,function(p){var t=p.action==='enable'?dock.enable():p.action==='disable'?dock.disable():p.action==='refresh'?dock.refresh():p.action==='fixTizenTube'?dock.setFixTizenTube(p.on):Promise.reject(Error('Invalid dock action'));t.then(function(d){serveJson(res,d)}).catch(function(e){serveJson(res,{ok:false,error:e.message},409)});});
@@ -673,6 +674,7 @@ http.createServer(function (req, res) {
     if (url === '/startup') return Promise.all([inventory(false),monitor.startup().catch(function(e){return {error:e.message};})]).then(function(d){serveJson(res,{apps:d[0].apps,services:Array.isArray(d[1])?d[1]:[],serviceError:d[1].error||null});});
     if (url === '/telemetry') return serveJson(res, readTelemetry());
     if (url === '/keep-off') return serveJson(res, keepOff.status());
+    if (url === '/picture-presets') return serveJson(res, backlight.presets);
     if (url === '/update-lock') return updateLock.read().then(function(d){serveJson(res,d)}).catch(function(e){serveJson(res,{error:e.message},503)});
     if (url === '/home-banner') return homeBanner.read().then(function(d){serveJson(res,d)}).catch(function(e){serveJson(res,{error:e.message},503)});
     if (url === '/leftovers') return handleLeftovers(req,res);
@@ -717,7 +719,10 @@ var bridge = new MqttBridge(readTelemetry,function(m){
 });
 // Panel brightness: event-driven sync (backlight-sync.js) while a broker connection is up; republished after
 // every (re)connect because discovery marks the slider unavailable until a value is known.
-var backlight=new (require('./backlight-sync.js').BacklightSync)({store:tvSettings,execute:agentExecute,
+// Picture-mode presets (brightness + peak brightness applied on a real mode switch), stored on the TV; GET/POST /picture-presets.
+var PRESET_FILE='/opt/usr/home/owner/share/vetro-picture-presets.json',presetCfg={enabled:false,modes:{}};
+try{presetCfg=require('./backlight-sync.js').validatePresets(JSON.parse(fs.readFileSync(PRESET_FILE,'utf8')));}catch(e){}
+var backlight=new (require('./backlight-sync.js').BacklightSync)({store:tvSettings,execute:agentExecute,presets:presetCfg,
  publish:function(v){bridge.publishBacklight(v);},publishMode:function(v){bridge.publishPictureMode(v);},event:function(t,m){bridge.event(t,m);}});
 var backlightSession=null;
 var backlightTimer=setInterval(function(){
