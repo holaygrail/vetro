@@ -3,7 +3,8 @@ const assert = require('assert').strict, fs = require('fs'), vm = require('vm'),
 const {parse, Presence, COMMAND} = require('../service/presence.js');
 const block = (pid, id, st) => `\t==========================\n\t pid: ${pid}\n\t appid: ${id}\n\t app_path: /usr/apps/${id}/bin/x\n\t pkgid: ${id}\n\t status: ${st}\n\t is_sub_app : 0\n\t==========================\n`;
 const sample = '[aul_app_get_all_running_app_info 0 test] \n' + block(519, 'org.tizen.tv-viewer', 4) + block(1273, 'org.tizen.litewebappservice', 8) + block(2200, 'jcz0WrZYdy.NOWTV', 3);
-assert.deepEqual(parse(sample), {foreground: {appId: 'jcz0WrZYdy.NOWTV', pid: 2200, status: 3}, running: 3});
+assert.deepEqual(parse(sample), {foreground: {appId: 'jcz0WrZYdy.NOWTV', pid: 2200, status: 3}, running: 3,
+    apps: [{pid: 519, appId: 'org.tizen.tv-viewer', status: 4}, {pid: 1273, appId: 'org.tizen.litewebappservice', status: 8}, {pid: 2200, appId: 'jcz0WrZYdy.NOWTV', status: 3}]});
 assert.equal(parse(block(1, 'a.b', 4) + block(2, 'c.d', 8)).foreground, null, 'background and service apps are not foreground');
 assert.equal(parse(block(1, 'a.b', 3) + block(2, 'c.d', 2)).foreground.appId, 'c.d', 'focus outranks visible');
 assert.throws(() => parse('Error: no manager'), /unreadable/);

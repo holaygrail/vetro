@@ -732,16 +732,23 @@ bridge.start();
 // switch) while a broker connection is up. Each hint reads the app list at once and again shortly after (the app
 // manager can lag the window manager); a slow read every 30 s covers a lost helper or signal (every 5 s without the
 // helper, as before). Read-only; names come from the stored probe.
-var lastPresenceRead=0,presenceHintTimers=[];
+var lastPresenceRead=0,presenceHintTimers=[],presencePids={};
+function publishForeground(fg){
+ if(fg){var row=apps.normalize(state.apps,state.packages).filter(function(a){return a.appId===fg.appId})[0];fg=Object.assign({name:row&&row.name||fg.appId},fg);}
+ bridge.publishPresence(fg);
+}
 function readPresence(){
  lastPresenceRead=Date.now();
  presence.read().then(function(d){
-  var fg=d.foreground;if(fg){var row=apps.normalize(state.apps,state.packages).filter(function(a){return a.appId===fg.appId})[0];fg=Object.assign({name:row&&row.name||fg.appId},fg);}
-  bridge.publishPresence(fg);
+  presencePids={};(d.apps||[]).forEach(function(a){presencePids[a.pid]=a.appId;});
+  publishForeground(d.foreground);
  }).catch(function(){});
 }
 var fgWatch=new (require('./foreground-watch.js').ForegroundWatch)({execute:agentExecute,event:function(t,m){bridge.event(t,m);},
- onHint:function(){presenceHintTimers.forEach(clearTimeout);presenceHintTimers=[setTimeout(readPresence,120),setTimeout(readPresence,900)];}});
+ onHint:function(pid){
+  // known process (from the last app list): publish at once; the reads below confirm or correct it
+  if(presencePids[pid])publishForeground({appId:presencePids[pid],pid:pid,status:3});
+  presenceHintTimers.forEach(clearTimeout);presenceHintTimers=[setTimeout(readPresence,120),setTimeout(readPresence,900)];}});
 var presenceTimer=setInterval(function(){
  if(!bridge.connected){if(fgWatch.running)fgWatch.stop();return;}
  if(!fgWatch.running)fgWatch.start();

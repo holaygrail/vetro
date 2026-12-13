@@ -8,15 +8,16 @@ var FOREGROUND = {2: 1, 3: 2};
 var APP_ID = /^[A-Za-z0-9_.-]+$/;
 
 function parse(text) {
-    var re = /pid:\s*(\d+)\s+appid:\s*(\S+)[^=]*?status:\s*(\d+)/g, m, best = null, running = 0;
+    var re = /pid:\s*(\d+)\s+appid:\s*(\S+)[^=]*?status:\s*(\d+)/g, m, best = null, running = 0, apps = [];
     while ((m = re.exec(String(text || '')))) {
         if (!APP_ID.test(m[2])) continue;
         running++;
+        apps.push({pid: +m[1], appId: m[2], status: +m[3]});
         var rank = FOREGROUND[+m[3]];
         if (rank && (!best || rank < best.rank)) best = {rank: rank, appId: m[2], pid: +m[1], status: +m[3]};
     }
     if (!running) throw new Error('application status unreadable');
-    return {foreground: best ? {appId: best.appId, pid: best.pid, status: best.status} : null, running: running};
+    return {foreground: best ? {appId: best.appId, pid: best.pid, status: best.status} : null, running: running, apps: apps};
 }
 
 function Presence(execute) { this.execute = execute; this.pending = null; }

@@ -18,12 +18,14 @@ var KEYS = [
     'XF86Back', 'XF86Home', 'XF86Menu', 'XF86Info', 'XF86Exit',
     // picture mode (the P.MODE key of older remotes; still in tizen_key_layout.txt, code 133)
     'XF86PictureMode',
-    // channels / guide
-    'XF86ChannelList', 'XF86ChannelGuide', 'XF86DiscretSourceTV',
+    // channels / guide (Raise/LowerChannel = CH up/down, tizen_key_layout.txt 88/87)
+    'XF86ChannelList', 'XF86ChannelGuide', 'XF86DiscretSourceTV', 'XF86RaiseChannel', 'XF86LowerChannel',
+    // colour keys (59-62)
+    'XF86Red', 'XF86Green', 'XF86Yellow', 'XF86Blue',
     // digits (standard X keysyms)
     '0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
     // playback
-    'XF86AudioPlay', 'XF86AudioPause', 'XF86AudioStop',
+    'XF86AudioPlay', 'XF86AudioPause', 'XF86AudioStop', 'XF86PlayBack', // PlayBack = the remote's play/pause toggle (244)
     'XF86AudioNext', 'XF86AudioPrev', 'XF86AudioRewind', 'XF86AudioForward'
 ];
 
