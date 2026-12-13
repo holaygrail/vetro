@@ -718,7 +718,7 @@ var bridge = new MqttBridge(readTelemetry,function(m){
 // Panel brightness: event-driven sync (backlight-sync.js) while a broker connection is up; republished after
 // every (re)connect because discovery marks the slider unavailable until a value is known.
 var backlight=new (require('./backlight-sync.js').BacklightSync)({store:tvSettings,execute:agentExecute,
- publish:function(v){bridge.publishBacklight(v);},event:function(t,m){bridge.event(t,m);}});
+ publish:function(v){bridge.publishBacklight(v);},publishMode:function(v){bridge.publishPictureMode(v);},event:function(t,m){bridge.event(t,m);}});
 var backlightSession=null;
 var backlightTimer=setInterval(function(){
  if(!bridge.connected){if(backlight.running)backlight.stop();return;}

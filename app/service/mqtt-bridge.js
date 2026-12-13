@@ -149,6 +149,15 @@ MqttBridge.prototype._discover = function () {
         payload_available:'online',payload_not_available:'offline'}),{retain:true});
     client.discoveryTopics.push(backlightTopic);
 
+    // Picture mode (avocd GetPictureMode), read-only. State = English name, attribute code = raw avoc value.
+    var modeTopic='homeassistant/sensor/'+client.identity+'/picture-mode/config';
+    client.publish(prefix+'/picture-mode/availability','offline',{retain:true});
+    client.publish(modeTopic,JSON.stringify({name:'Picture mode',icon:'mdi:image-filter-hdr',state_topic:prefix+'/picture-mode',
+        json_attributes_topic:prefix+'/picture-mode-attrs',unique_id:client.identity+'_picture-mode',device:device,
+        availability:[{topic:client.availabilityTopic},{topic:prefix+'/picture-mode/availability'}],availability_mode:'all',
+        payload_available:'online',payload_not_available:'offline'}),{retain:true});
+    client.discoveryTopics.push(modeTopic);
+
     this.discovered = true;
 };
 
@@ -157,6 +166,13 @@ MqttBridge.prototype.publishBacklight=function(value){
     var prefix=(this.config.topicPrefix||'vetro')+'/'+this.identity,ok=Number.isInteger(value)&&value>=0&&value<=50;
     if(ok)this.publish(prefix+'/backlight',String(value),{retain:true});
     this.publish(prefix+'/backlight/availability',ok?'online':'offline',{retain:true});
+};
+
+MqttBridge.prototype.publishPictureMode=function(code){
+    if(!this.connected||!this.client||!this.identity)return;
+    var prefix=(this.config.topicPrefix||'vetro')+'/'+this.identity,label=require('./tv-settings.js').pictureModeLabel(code);
+    if(label){this.publish(prefix+'/picture-mode',label,{retain:true});this.publish(prefix+'/picture-mode-attrs',JSON.stringify({code:code}),{retain:true});}
+    this.publish(prefix+'/picture-mode/availability',label?'online':'offline',{retain:true});
 };
 
 MqttBridge.prototype.publishTvState = function(d) {

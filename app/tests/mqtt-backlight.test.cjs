@@ -41,10 +41,19 @@ function fake(){
   assert.ok(cmds.filter(c=>c.includes('gdbus monitor')).length>launches&&port,'helper relaunched after it ended');
   sock=net.connect(port,'127.0.0.1');await wait(30);assert.equal(s.status().helperConnected,true);
   s.stop();await wait(20);assert.ok(cmds[cmds.length-1].includes('rm -f /tmp/vetro-avoc-monitor.pid'));assert.equal(s.status().running,false);sock.destroy();}finally{s.stop();}}
+ // 3b. Picture mode: read with every refresh, published on change, null when unreadable; no reads without a callback.
+ {const tv=fake(),modes=[],ids=[];tv.store.readOne=async id=>{ids.push(id);if(id==='pictureMode'){if(tv.mode===null)throw Error('off');return tv.mode;}return tv.value;};tv.mode=655360;
+  const s=new BacklightSync({store:tv.store,execute:async()=>({exit_code:0}),publish:()=>{},publishMode:v=>modes.push(v),debounceMs:10});
+  await s.refresh(true);await wait(10);assert.deepEqual(modes,[655360]);
+  s.hint();await wait(30);assert.deepEqual(modes,[655360],'unchanged mode is not republished');
+  tv.mode=65538;s.hint();await wait(30);assert.deepEqual(modes,[655360,65538],'PictureModeChanged hint publishes the new mode');
+  tv.mode=null;s.hint();await wait(30);assert.deepEqual(modes,[655360,65538,null],'unreadable mode is published as null');
+  assert.equal(s.status().pictureMode,null);
+  const plain=fake(),pids=[];plain.store.readOne=async id=>{pids.push(id);return 1;};const p=new BacklightSync({store:plain.store,execute:async()=>({exit_code:0}),publish:()=>{}});await p.refresh(true);assert.deepEqual(pids,['backlight'],'no picture mode read without publishMode');}
  // 4. Service wiring: the command topic reaches the sync, the 10-second state timer no longer polls brightness.
  {const platform=require('../service/platform.js');const cmds=[];platform.execute=c=>{cmds.push(c);return Promise.resolve({exit_code:0,stdout:'ii 9 0\n'});};
   const {context}=require('./service-harness.cjs')(path.resolve(__dirname,'..'),{setInterval:()=>1});
   const got=[];context.backlight.request=p=>got.push(p);context.bridge.backlightCommandTopic='vetro/tv/backlight/set';
   context.bridge.onMessage({topic:'vetro/tv/backlight/set',payload:Buffer.from('22')});assert.deepEqual(got,['22']);}
- console.log('PASS panel brightness sync: echo, newest-wins writes, correction, debounced signal hints, deferred reads, helper relaunch and stop');
+ console.log('PASS panel brightness sync: echo, newest-wins writes, correction, debounced signal hints, deferred reads, helper relaunch and stop, picture mode');
 })().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>setTimeout(()=>process.exit(),50));

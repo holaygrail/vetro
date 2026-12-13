@@ -38,6 +38,13 @@ var ITEMS=[
  {id:'digitalAudioFormat',label:'Digital audio output format',group:'audio',get:'GetNordigUserDigitalAudioOutputFormat',args:'',coded:true},
  {id:'earc',label:'eARC',group:'audio',get:'GetEarcEnable',args:'',coded:true}
 ];
+// Picture mode codes (avocd GetPictureMode; names from Tizen.TV.System AvocPictureModee). Only the consumer modes; others
+// are published as "Mode <code>".
+var PICTURE_MODES={65536:'Dynamic',65537:'Standard',65538:'Movie',65541:'Entertainment',65542:'Natural',65547:'Game',65552:'Eco',
+ 131096:'Adaptive',131097:'Adaptive HDR',327687:'See Color',327688:'Ambient',393216:'Standard HDR',393217:'Movie HDR',393222:'Game HDR',
+ 393224:'Dynamic HDR',393227:'Eco HDR',524288:'Game Boost',524289:'Game Boost HDR',589824:'Intelligent',589825:'Intelligent HDR',
+ 655360:'Filmmaker',655361:'Filmmaker HDR'};
+function pictureModeLabel(code){return Number.isInteger(code)?(PICTURE_MODES[code]||'Mode '+code):null;}
 function decode(text){var m=/^([iyu]{2})\s+(-?\d+)\s+(-?\d+)\s*$/.exec(String(text));if(!m)throw Error('Unrecognized setting response');if(+m[3]!==0)throw Error('Setting unavailable (code '+m[3]+')');return +m[2];}
 // Preferred: busctl --xml-interface, where each <arg> carries its own type and direction.
 function parseIntrospectXml(text){var methods={},n=0,body=String(text||''),block=new RegExp('<interface name="'+INTERFACE.replace(/\./g,'\\.')+'">([\\s\\S]*?)</interface>').exec(body);if(!block)return {methods:methods,count:0};
@@ -83,4 +90,4 @@ function networkDecode(output){
 }
 Store.prototype.readNetwork=function(){if(this.networkPending)return this.networkPending;var self=this;this.networkPending=this.execute('busctl --system --json=short call net.connman / net.connman.Manager GetServices; echo __LINKS__; ip -o link; echo __ADDR__; ip -o addr; echo __ROUTES__; ip route; echo __ROUTES6__; ip -6 route',10000).then(function(r){return networkDecode(check(r));}).finally(function(){self.networkPending=null;});return this.networkPending;};
 
-module.exports={Store:Store,ITEMS:ITEMS,decode:decode,parseIntrospect:parseIntrospect,parseIntrospectXml:parseIntrospectXml,networkDecode:networkDecode};
+module.exports={Store:Store,ITEMS:ITEMS,decode:decode,pictureModeLabel:pictureModeLabel,PICTURE_MODES:PICTURE_MODES,parseIntrospect:parseIntrospect,parseIntrospectXml:parseIntrospectXml,networkDecode:networkDecode};

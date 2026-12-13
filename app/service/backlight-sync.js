@@ -19,6 +19,7 @@ function BacklightSync(o) {
     this.store = o.store;                 // tv-settings Store: readOne(id), writeLatest(id, value)
     this.execute = o.execute;             // agent command runner
     this.publish = o.publish;             // publish(value|null)
+    this.publishMode = o.publishMode || null; // publishMode(code|null): picture mode, read on the same signals and poll
     this.event = o.event || function () {};
     this.debounceMs = o.debounceMs == null ? 200 : o.debounceMs;
     this.pollMs = o.pollMs || 60000;
@@ -27,6 +28,7 @@ function BacklightSync(o) {
     this.running = false; this.server = null; this.socket = null; this.poller = null; this.restartTimer = null;
     this.debounce = null; this.backoff = this.firstBackoff; this.hints = 0;
     this.busy = false; this.next = null; this.wanted = null; this.last = undefined; this.readAfterWrite = false;
+    this.lastMode = undefined;
 }
 
 // --- reads -------------------------------------------------------------------------------------------------
@@ -35,8 +37,15 @@ BacklightSync.prototype.show = function (value, force) {
     this.last = value;
     try { this.publish(value); } catch (e) { /* MQTT down; the next connect republishes */ }
 };
+BacklightSync.prototype.showMode = function (code, force) {
+    if (!force && code === this.lastMode) return;
+    this.lastMode = code;
+    try { this.publishMode(code); } catch (e) { /* MQTT down; the next connect republishes */ }
+};
 BacklightSync.prototype.refresh = function (force) {
     var self = this;
+    if (this.publishMode) this.store.readOne('pictureMode').then(function (v) { return v; }, function () { return null; })
+        .then(function (v) { self.showMode(v, force); });
     if (this.busy) { this.readAfterWrite = true; return Promise.resolve(); }
     return this.store.readOne('backlight').then(function (v) { return v; }, function () { return null; })
         .then(function (v) { if (!self.busy) self.show(v, force); });
@@ -127,7 +136,7 @@ BacklightSync.prototype._restart = function () {
 BacklightSync.prototype.start = function () {
     var self = this;
     if (this.running) return;
-    this.running = true; this.backoff = this.firstBackoff; this.last = undefined;
+    this.running = true; this.backoff = this.firstBackoff; this.last = undefined; this.lastMode = undefined;
     this.refresh(true);
     this.poller = this.timers.setInterval(function () { self.refresh(false); }, this.pollMs);
     this._launch();
@@ -143,7 +152,7 @@ BacklightSync.prototype.stop = function () {
     this.execute('old=$(cat ' + PID_FILE + ' 2>/dev/null); if [ -n "$old" ] && tr "\\0" " " < /proc/$old/cmdline 2>/dev/null | grep -q "gdbus monitor"; then kill $old; fi; rm -f ' + PID_FILE, 5000).catch(function () {});
 };
 BacklightSync.prototype.status = function () {
-    return {running: this.running, helperConnected: !!this.socket, hints: this.hints, value: this.last === undefined ? null : this.last, writing: this.busy};
+    return {running: this.running, helperConnected: !!this.socket, hints: this.hints, value: this.last === undefined ? null : this.last, pictureMode: this.lastMode === undefined ? null : this.lastMode, writing: this.busy};
 };
 
 module.exports = {BacklightSync: BacklightSync, HINT: HINT};
