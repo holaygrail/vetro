@@ -77,7 +77,8 @@ function fake(){
   const tv=fake(),cmds=[];tv.mode=655360;tv.store.readOne=async id=>id==='pictureMode'?tv.mode:tv.value;
   const s=new BacklightSync({store:tv.store,publish:()=>{},publishMode:()=>{},presets,debounceMs:10,
    execute:async c=>{cmds.push(c);await wait(15);const m=/SetBacklight ii (\d+) 1/.exec(c);if(m)tv.value=+m[1];return {exit_code:0,stdout:'ii '+tv.value+' 0\n'};}});
-  const sig=async code=>{tv.mode=code;s.line(`/org/tizen/tv/avoc: org.tizen.tv.avoc.AvOutputControl.PictureModeChanged (${code},)`);await wait(60);};
+  // this TV sends the signal without the mode: Vetro must read it
+  const sig=async code=>{tv.mode=code;s.line('/org/tizen/tv/avoc: org.tizen.tv.avoc.AvOutputControl.PictureModeChanged ()');await wait(60);};
   await sig(655360);assert.equal(cmds.length,0,'first mode after start only sets the reference');
   await sig(65552);assert.equal(cmds.length,1);assert.match(cmds[0],/SetBacklight ii 0 1.*SetPeakBrightness ii 0 1/);assert.match(cmds[0],/GetPeakBrightness i 0\)" = "ii 0 0"/);
   cmds.length=0;await sig(327705);await sig(65552);assert.equal(cmds.length,0,'Home and back to the same mode: no preset');

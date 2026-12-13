@@ -49,7 +49,7 @@ BacklightSync.prototype.showMode = function (code, force) {
 BacklightSync.prototype.refresh = function (force) {
     var self = this;
     if (this.publishMode) this.store.readOne('pictureMode').then(function (v) { return v; }, function () { return null; })
-        .then(function (v) { self.showMode(v, force); });
+        .then(function (v) { if (!self.modeReading) self.showMode(v, force); });
     if (this.busy) { this.readAfterWrite = true; return Promise.resolve(); }
     return this.store.readOne('backlight').then(function (v) { return v; }, function () { return null; })
         .then(function (v) { if (!self.busy) self.show(v, force); });
@@ -63,18 +63,34 @@ function realBase(code) { var b = twinBase(code); return b && !/^Mode \d+$/.test
 // A real switch = a different mode than the last real one (Home's temporary mode and HDR on/off are not switches):
 // apply that mode's preset. HDR on/off within the same mode: keep the brightness. The first mode seen after start
 // only sets the reference.
+// Measured 2026-12-13: this S90C sends PictureModeChanged WITHOUT the mode ("()"), so the mode is read at once
+// (~20 ms); a mode in the signal ("(655360,)") is used directly. Brightness is read after the mode (held back while
+// a preset or keep runs), so the other version's stored value is never published.
 BacklightSync.prototype.line = function (line) {
-    var m = MODE_IN_SIGNAL.exec(line);
-    if (m) {
-        var code = +m[1], prev = this.lastMode, nb = realBase(code);
-        if (nb) {
-            if (this.lastRealBase !== undefined && nb !== this.lastRealBase) this._preset(nb);
-            else if (this.keepAcrossHdr && prev != null && prev !== code && twinBase(prev) === nb && Number.isInteger(this.last)) this._keep(this.last);
-            this.lastRealBase = nb;
-        }
-        if (this.publishMode) this.showMode(code, false); else this.lastMode = code;
-    }
+    if (/\.PictureModeChanged\b/.test(line)) { var m = MODE_IN_SIGNAL.exec(line); this.hints++; return this.modeChanged(m ? +m[1] : null); }
     if (HINT.test(line)) this.hint();
+};
+BacklightSync.prototype.modeChanged = function (code) {
+    var self = this;
+    if (code !== null && !this.modeReading) { this.onMode(code); this.hint(); return Promise.resolve(); } // mode in the signal
+    if (this.modeReading) { this.modeAgain = true; return Promise.resolve(); }
+    this.modeReading = true;
+    var get = code !== null ? Promise.resolve(code) : this.store.readOne('pictureMode').catch(function () { return null; });
+    return get.then(function (v) {
+        self.modeReading = false;
+        if (v !== null && v !== undefined) self.onMode(v);
+        if (self.modeAgain) { self.modeAgain = false; return self.modeChanged(null); }
+        self.hint(); // brightness (and mode) re-read as for any other signal
+    });
+};
+BacklightSync.prototype.onMode = function (code) {
+    var prev = this.lastMode, nb = realBase(code);
+    if (nb) {
+        if (this.lastRealBase !== undefined && nb !== this.lastRealBase) this._preset(nb);
+        else if (this.keepAcrossHdr && prev != null && prev !== code && twinBase(prev) === nb && Number.isInteger(this.last)) this._keep(this.last);
+        this.lastRealBase = nb;
+    }
+    if (this.publishMode) this.showMode(code, false); else this.lastMode = code;
 };
 
 // The TV stores brightness separately for a picture mode and its HDR version and loads the other one when HDR
