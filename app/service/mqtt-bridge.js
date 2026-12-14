@@ -44,7 +44,7 @@ function saveConfig(cfg){var temp=CONFIG_PATH_PERSISTENT+'.tmp';fs.writeFileSync
 function MqttBridge(getTelemetry,onMessage) {
     this.getTelemetry = getTelemetry;this.onMessage=onMessage||function(){};
     this.connected=false;this.state='disabled';this.topics=[];this.subscriptions=[];this.events=[];this.lastError=null;this.connectedAt=null;this.lastMessageAt=null;this.lastPublishAt=null;this.sent=0;this.received=0;this.retryAt=null;
-    this.controlTopics=[];this.backlightCommandTopic=null;
+    this.controlTopics=[];this.backlightCommandTopic=null;this.volumeCommandTopic=null;
     this.client = null;
     this.config = null;
     this.timer = null;
@@ -149,6 +149,14 @@ MqttBridge.prototype._discover = function () {
         payload_available:'online',payload_not_available:'offline'}),{retain:true});
     client.discoveryTopics.push(backlightTopic);
 
+    // Volume control (master volume set natively, see tv-state.js set); state = the same retained volume topic.
+    var volumeCtl='homeassistant/number/'+client.identity+'/volume-control/config';
+    client.publish(volumeCtl,JSON.stringify({name:'Volume control',icon:'mdi:volume-high',state_topic:prefix+'/volume',
+        command_topic:this.volumeCommandTopic,min:0,max:100,step:1,mode:'box',unique_id:client.identity+'_volume-control',device:device,
+        availability:[{topic:client.availabilityTopic},{topic:prefix+'/volume/availability'}],availability_mode:'all',
+        payload_available:'online',payload_not_available:'offline'}),{retain:true});
+    client.discoveryTopics.push(volumeCtl);
+
     // Picture mode (avocd GetPictureMode), read-only. State = English name, attribute code = raw avoc value.
     var modeTopic='homeassistant/sensor/'+client.identity+'/picture-mode/config';
     client.publish(prefix+'/picture-mode/availability','offline',{retain:true});
@@ -238,7 +246,7 @@ MqttBridge.prototype._connect = function () {
 
     this.identity=encodeURIComponent(cfg.clientId||this.legacyIdentity.id).replace(/%/g,'_');
     this.availabilityTopic=(cfg.topicPrefix||'vetro')+'/'+this.identity+'/availability';
-    this.backlightCommandTopic=(cfg.topicPrefix||'vetro')+'/'+this.identity+'/backlight/set';this.controlTopics=[this.backlightCommandTopic];
+    this.backlightCommandTopic=(cfg.topicPrefix||'vetro')+'/'+this.identity+'/backlight/set';this.volumeCommandTopic=(cfg.topicPrefix||'vetro')+'/'+this.identity+'/volume/set';this.controlTopics=[this.backlightCommandTopic,this.volumeCommandTopic];
     var client = new MqttClient({
         host: cfg.host,
         port: cfg.port || 1883,

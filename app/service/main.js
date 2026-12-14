@@ -712,6 +712,7 @@ var inputRestoreTimer=setInterval(restoreInput,5000);if(inputRestoreTimer.unref)
 var mqttLastTrigger=Object.create(null);
 var bridge = new MqttBridge(readTelemetry,function(m){
  if(m.topic===bridge.backlightCommandTopic){backlight.request(m.payload.toString('utf8'));return;}
+ if(m.topic===bridge.volumeCommandTopic){volumeRequest(m.payload.toString('utf8'));return;}
  var actions=remap.resolve(remapStore.rules,'mqtt',m.topic,m.payload.toString('utf8'));if(!actions.length)return;
  var now=Date.now();if(pendingActions>=8||now-(mqttLastTrigger[m.topic]||0)<500){bridge.event('throttled','Trigger rate limited: '+m.topic);return;}
  mqttLastTrigger[m.topic]=now;pendingActions++;
@@ -753,6 +754,7 @@ var fgWatch=new (require('./foreground-watch.js').ForegroundWatch)({execute:agen
  onHint:function(pid){
   // known process (from the last app list): publish at once; the reads below confirm or correct it
   if(presencePids[pid])publishForeground({appId:presencePids[pid],pid:pid,status:3});
+  if(presencePids[pid]==='org.tizen.volume-app')readVolumeSoon();
   presenceHintTimers.forEach(clearTimeout);presenceHintTimers=[setTimeout(readPresence,120),setTimeout(readPresence,900)];}});
 var presenceTimer=setInterval(function(){
  if(!bridge.connected){if(fgWatch.running)fgWatch.stop();return;}
@@ -760,6 +762,25 @@ var presenceTimer=setInterval(function(){
  if(fgWatch.status().helperConnected&&Date.now()-lastPresenceRead<30000)return;
  readPresence();
 },5000);if(presenceTimer.unref)presenceTimer.unref();
+
+// Volume control over MQTT: newest value wins while a set runs; the state read right after the set is published.
+var volumeBusy=false,volumeNext=null;
+function volumeRequest(payload){
+ var t=String(payload).trim();
+ if(!/^\d{1,3}(\.0+)?$/.test(t)||+t>100){bridge.event('error','Volume: invalid value');return;}
+ volumeNext=Math.round(+t);if(!volumeBusy)volumeRun();
+}
+function volumeRun(){
+ if(volumeNext===null){volumeBusy=false;return;}
+ volumeBusy=true;var v=volumeNext;volumeNext=null;
+ tvState.set(v).then(function(d){bridge.publishTvState(d);bridge.event('trigger','Volume '+v+' set, read back '+d.volume);})
+  .catch(function(e){bridge.event('error','Volume: '+e.message);}).then(volumeRun);
+}
+// The TV's volume bar (org.tizen.volume-app) comes to the front when the volume changes on the TV: read it then
+// (instead of waiting for the 10 s poll). Called from the foreground-watch hint.
+var volumeReadTimers=[];
+function readVolumeSoon(){volumeReadTimers.forEach(clearTimeout);volumeReadTimers=[400,1500].map(function(ms){return setTimeout(function(){
+ if(!bridge.connected||volumeBusy)return;tvState.read().then(function(d){bridge.publishTvState(d);}).catch(function(){});},ms);});}
 
 // Native audio/source reads require no foreground UI and never alter the TV.
 var tvStateTimer=setInterval(function(){

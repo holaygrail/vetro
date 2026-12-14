@@ -11,6 +11,11 @@ const store=new Store(async c=>{calls++;command=c;return {exit_code:0,stdout:'{"
  const [a,b]=await Promise.all([store.read(),store.read()]);assert.equal(calls,1);assert.equal(a,b);
  assert.match(command,/dotnet .*TvState\.dll/);assert.equal(a.volume,0);assert.equal(a.muted,false);
  await assert.rejects(new Store(async()=>({exit_code:1,stdout:''})).read(),/unavailable/);
+ {const cmds=[];const st=new Store(async c=>{cmds.push(c);return {exit_code:0,stdout:'{"volume":9,"muted":false,"sourceType":0,"set":0}'};});
+  const d=await st.set(9);assert.equal(d.volume,9);assert.match(cmds[0],/TvState\.dll' set 9$/);
+  for(const bad of [-1,101,1.5,'5;reboot',null])await assert.rejects(st.set(bad),/0-100/);
+  await assert.rejects(new Store(async()=>({exit_code:0,stdout:'{"volume":9,"set":-22}'})).set(3),/refused/);
+  await assert.rejects(new Store(async()=>({exit_code:1,stdout:''})).set(3),/could not be set/);}
  let sent=[];
  class Client extends EventEmitter{connect(){}close(){}publish(t,p,o){sent.push({topic:t,payload:p,retain:o&&o.retain});}subscribe(){}}
  const context=vm.createContext({module:{exports:{}},require:m=>m==='fs'?{readFileSync:()=>'{"host":"broker","clientId":"test-tv"}'}:{MqttClient:Client},setInterval:()=>1,clearInterval(){},setTimeout:()=>1,clearTimeout(){}});

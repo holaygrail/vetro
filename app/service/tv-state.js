@@ -20,4 +20,17 @@ Store.prototype.read = function () {
     }).finally(function () { self.pending = null; });
     return this.pending;
 };
+// Sets the master volume (sound_manager_set_tv_master_volume, like Samsung's own Audio.SoundManagerSetMasterVolume)
+// and returns the state read right after it. Rejects values outside 0-100 and a non-zero return code.
+Store.prototype.set = function (volume) {
+    if (!Number.isInteger(volume) || volume < 0 || volume > 100) return Promise.reject(Error('volume must be 0-100'));
+    var file = path.join(__dirname, '..', 'native', 'TvState.dll');
+    var command = '/usr/bin/dotnet ' + "'" + file.replace(/'/g, "'\\''") + "' set " + volume;
+    return this.execute(command, 8000).then(function (r) {
+        if (r.exit_code || r.timed_out) throw Error('TV volume could not be set');
+        var raw = JSON.parse(String(r.stdout).trim());
+        if (raw.set !== 0) throw Error('TV refused the volume (code ' + raw.set + ')');
+        return decode(r.stdout);
+    });
+};
 module.exports = {Store: Store, decode: decode};
